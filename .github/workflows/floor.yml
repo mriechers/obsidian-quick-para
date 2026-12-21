@@ -15,4 +15,4 @@ jobs:
   floor:
     permissions:
       contents: read
-    uses: mriechers/github-actions/.github/workflows/floor.yml@e38512b2f3e573d63352cc712fd8dcc7b5212f38 # v1
+    uses: mriechers/github-actions/.github/workflows/floor.yml@43276390a426db8f0af0ea787841ad8ce8097dab # v1
