@@ -1,12 +1,11 @@
 name: Claude Code Review
 
-# On demand: a review runs when the `claude-review` label is added to a pull
-# request, not when one is opened. Review locally first (`/code-review`) and
-# add the label when a pull request deserves a second read. To review again
-# after a push, remove the label and add it back.
+# Automatic once: a review runs when a pull request opens, is reopened, or
+# leaves draft. A push does not re-run it. To review again after a push, remove
+# the `claude-review` label and add it back; the label also reviews a draft.
 on:
   pull_request:
-    types: [labeled]
+    types: [opened, reopened, ready_for_review, labeled]
 
 jobs:
   review:
@@ -16,7 +15,7 @@ jobs:
       pull-requests: write
       issues: write
       id-token: write
-    uses: mriechers/github-actions/.github/workflows/claude-review.yml@e38512b2f3e573d63352cc712fd8dcc7b5212f38 # v1
+    uses: mriechers/github-actions/.github/workflows/claude-review.yml@43276390a426db8f0af0ea787841ad8ce8097dab # v1
     with:
       github_app_id: ${{ vars.REVIEW_APP_ID }}
       review_label: claude-review
