@@ -71,3 +71,13 @@ test('an extra --exclude file is left out like the built-in credential files', (
     assert.equal(isExcluded('.obsidian/plugins/some-sync/data.json', ['.obsidian/plugins/some-sync/data.json']), true);
     assert.equal(isExcluded('.obsidian/plugins/some-sync/data.json'), false);
 });
+
+test('nested workspace and cache folders are excluded by both the check and the git pathspecs', () => {
+    const { exclusionPathspecs } = require('../scripts/vault-tools/lib.js');
+    assert.equal(isExcluded('.obsidian/workspaces/layout.json'), true);
+    assert.ok(exclusionPathspecs().includes(':(exclude,glob).obsidian/workspace*/**'));
+});
+
+test('a child folder whose name starts with two dots is still inside its parent', () => {
+    assert.match(forbiddenDestReason(path.join(HOME, 'Documents', '..vault'), { extraForbidden: [] }), /synced folder/);
+});

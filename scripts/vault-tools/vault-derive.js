@@ -52,7 +52,7 @@ fs.rmSync(tar);
 // export-ignore attributes can drop files from an archive; fail loudly if the
 // copy doesn't hold exactly the files we meant to keep.
 const countFiles = (dir) => fs.readdirSync(dir, { withFileTypes: true })
-    .reduce((n, e) => n + (e.isDirectory() ? countFiles(path.join(dir, e.name)) : e.isFile() ? 1 : 0), 0);
+    .reduce((n, e) => n + (e.isDirectory() ? countFiles(path.join(dir, e.name)) : (e.isFile() || e.isSymbolicLink()) ? 1 : 0), 0);
 const extracted = countFiles(dest);
 if (extracted !== kept.length) {
     console.error(`Copy is incomplete: expected ${kept.length} files, found ${extracted}. Check the source's .gitattributes (export-ignore).`);

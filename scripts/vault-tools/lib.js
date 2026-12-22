@@ -24,10 +24,12 @@ const CREDENTIAL_FILES = [
 // Paths that are machine-specific or caches, so they make no sense in a copy.
 // Each entry is a path prefix and the matching git glob, so whole folders are
 // excluded with one pathspec instead of one per file.
+// Each prefix pairs with globs covering both a file (`workspace.json`) and
+// anything nested under a folder of that name (`workspaces/x`), matching isExcluded().
 const EXCLUDED_PREFIXES = [
-    { prefix: '.trash/', glob: '.trash/**' },
-    { prefix: '.obsidian/workspace', glob: '.obsidian/workspace*' },
-    { prefix: '.obsidian/cache', glob: '.obsidian/cache*' }
+    { prefix: '.trash/', globs: ['.trash/**'] },
+    { prefix: '.obsidian/workspace', globs: ['.obsidian/workspace*', '.obsidian/workspace*/**'] },
+    { prefix: '.obsidian/cache', globs: ['.obsidian/cache*', '.obsidian/cache*/**'] }
 ];
 
 function isExcluded(relPath, extraFiles = []) {
@@ -39,7 +41,7 @@ function isExcluded(relPath, extraFiles = []) {
 function exclusionPathspecs(extraFiles = []) {
     return [
         ...[...CREDENTIAL_FILES, ...extraFiles].map(f => `:(exclude,literal)${f}`),
-        ...EXCLUDED_PREFIXES.map(({ glob }) => `:(exclude,glob)${glob}`)
+        ...EXCLUDED_PREFIXES.flatMap(({ globs }) => globs.map(glob => `:(exclude,glob)${glob}`))
     ];
 }
 
@@ -72,12 +74,12 @@ function realPath(p) {
         if (parent === current) break;
         current = parent;
     }
-    return path.join(fs.realpathSync(current), ...missing);
+    return path.join(fs.realpathSync.native(current), ...missing);
 }
 
 function isInside(child, parent) {
     const rel = path.relative(parent, child);
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
 
 // Returns a reason string when `dest` must not be written to, otherwise null.
