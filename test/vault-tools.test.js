@@ -1,0 +1,59 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { isExcluded, forbiddenDestReason, snapshot, diffSnapshots } = require('../scripts/vault-tools/lib.js');
+
+const HOME = os.homedir();
+
+test('derive refuses destinations inside synced folders', () => {
+    const synced = ['/Users/someone/MarkBrain'];
+    assert.match(forbiddenDestReason('/Users/someone/MarkBrain/copy', { extraForbidden: synced }), /synced folder/);
+    assert.match(forbiddenDestReason(path.join(HOME, 'Documents', 'vault'), { extraForbidden: [] }), /synced folder/);
+    assert.match(forbiddenDestReason(path.join(HOME, 'Desktop', 'vault'), { extraForbidden: [] }), /synced folder/);
+});
+
+test('derive refuses a destination that overlaps the source vault', () => {
+    assert.match(forbiddenDestReason('/vaults/src/inner', { source: '/vaults/src', extraForbidden: [] }), /overlaps/);
+    assert.match(forbiddenDestReason('/vaults', { source: '/vaults/src', extraForbidden: [] }), /overlaps/);
+});
+
+test('derive accepts an unsynced destination elsewhere', () => {
+    assert.equal(forbiddenDestReason(path.join(HOME, 'test-vaults', 'snap-1'), { source: path.join(HOME, 'MarkBrain'), extraForbidden: [] }), null);
+});
+
+test('credential settings files and caches are excluded; ordinary plugin settings are kept', () => {
+    assert.equal(isExcluded('.obsidian/plugins/obsidian-local-rest-api/data.json'), true);
+    assert.equal(isExcluded('.obsidian/plugins/readwise-official/data.json'), true);
+    assert.equal(isExcluded('.trash/old.md'), true);
+    assert.equal(isExcluded('.obsidian/workspace.json'), true);
+    assert.equal(isExcluded('.obsidian/plugins/quick-para/data.json'), false);
+    assert.equal(isExcluded('3 - RESOURCES/Note.md'), false);
+});
+
+test('a snapshot diff separates content writes from mtime-only touches', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vault-writes-'));
+    const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+    write('a.md', 'alpha');
+    write('b.md', 'bravo');
+    write('c.md', 'charlie');
+    write('.git/HEAD', 'ignored');
+    const before = snapshot(dir);
+
+    write('a.md', 'alpha changed');
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(path.join(dir, 'b.md'), later, later);
+    fs.rmSync(path.join(dir, 'c.md'));
+    write('d.md', 'delta');
+    const after = snapshot(dir);
+
+    assert.deepEqual(diffSnapshots(before, after), {
+        added: ['d.md'],
+        removed: ['c.md'],
+        contentChanged: ['a.md'],
+        touchedOnly: ['b.md']
+    });
+    assert.equal(Object.keys(before.files).includes('.git/HEAD'), false);
+});
