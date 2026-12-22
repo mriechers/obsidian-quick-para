@@ -6,7 +6,8 @@
   "private": true,
   "scripts": {
     "build": "node esbuild.config.mjs",
-    "dev": "node esbuild.config.mjs --watch"
+    "dev": "node esbuild.config.mjs --watch",
+    "test": "node --test --require ./test/support/obsidian-stub.js \"test/**/*.test.js\""
   },
   "devDependencies": {
     "@types/node": "^20.10.0",

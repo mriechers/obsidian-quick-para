@@ -30,6 +30,11 @@ const DEFAULT_SETTINGS = {
         profilingEnabled: false,
         slowOperationThresholdMs: 200,
         logSummaryOnUnload: true
+    },
+    projectUpdates: {
+        enabled: false,
+        kanbanFile: "0 - INBOX/Project Dashboard.md",
+        configs: []
     }
 };
 
@@ -2700,10 +2705,21 @@ module.exports = class QuickParaPlugin extends Plugin {
     }
 
     async loadSettings() {
-        this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+        const saved = (await this.loadData()) || {};
+
+        // Start from a fresh copy of the defaults so edits never leak back into DEFAULT_SETTINGS,
+        // and merge each settings group so a partially saved group keeps its missing defaults
+        const defaults = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+        this.settings = Object.assign({}, defaults, saved);
+        for (const [group, groupDefaults] of Object.entries(defaults)) {
+            if (groupDefaults && typeof groupDefaults === 'object' && !Array.isArray(groupDefaults)) {
+                const savedGroup = saved[group];
+                this.settings[group] = Object.assign(groupDefaults, typeof savedGroup === 'object' ? savedGroup : undefined);
+            }
+        }
 
         // Migration: Convert old agendaGeneration settings to new projectUpdates if needed
-        if (this.settings.agendaGeneration && !this.settings.projectUpdates) {
+        if (this.settings.agendaGeneration && !saved.projectUpdates) {
             if (this.settings.diagnostics?.profilingEnabled) { console.log('Migrating old agendaGeneration settings to projectUpdates'); }
             this.settings.projectUpdates = {
                 enabled: this.settings.agendaGeneration.enabled || false,
@@ -2711,11 +2727,6 @@ module.exports = class QuickParaPlugin extends Plugin {
                 configs: []
             };
             // Old settings are preserved for backward compatibility but not actively used
-        }
-
-        // Ensure new settings structure exists
-        if (!this.settings.projectUpdates) {
-            this.settings.projectUpdates = DEFAULT_SETTINGS.projectUpdates;
         }
 
         // Ensure kanbanFile exists in projectUpdates
@@ -2726,12 +2737,6 @@ module.exports = class QuickParaPlugin extends Plugin {
         // Remove migrateOldTags if it exists (no longer relevant for new users)
         if (this.settings.tagging && this.settings.tagging.migrateOldTags !== undefined) {
             delete this.settings.tagging.migrateOldTags;
-        }
-
-        if (!this.settings.diagnostics) {
-            this.settings.diagnostics = { ...DEFAULT_SETTINGS.diagnostics };
-        } else {
-            this.settings.diagnostics = Object.assign({}, DEFAULT_SETTINGS.diagnostics, this.settings.diagnostics);
         }
     }
 
