@@ -516,7 +516,10 @@ class TaggingManager {
         };
 
         // G14: write only when a plugin-owned value would change, so notes that
-        // already match their folder (e.g. a pre-written bulk move) are left alone
+        // already match their folder (e.g. a pre-written bulk move) are left alone.
+        // The cache can lag an edit made in the same instant; a skip it causes is
+        // left for the reconcile command (G15) rather than re-reading every file.
+        // No cache entry yet falls through to a write.
         const cached = this.app.metadataCache?.getFileCache(file)?.frontmatter;
         if (cached && !planParaFrontmatter(cached, plan)) {
             this.profiler?.increment('tagging:skip:unchanged');
