@@ -17,7 +17,13 @@ function arg(name) {
     return i > -1 ? process.argv[i + 1] : undefined;
 }
 
-const extraExcludes = process.argv.flatMap((a, i) => a === '--exclude' ? [process.argv[i + 1]] : []);
+const extraExcludes = process.argv.flatMap((a, i) => {
+    if (a !== '--exclude') return [];
+    const value = process.argv[i + 1];
+    if (!value || value.startsWith('--')) { console.error('--exclude needs a vault-relative path'); process.exit(2); }
+    // Match git's vault-relative form: forward slashes, no leading ./ or /
+    return [path.posix.normalize(value.split(path.sep).join('/')).replace(/^(\.\/|\/)+/, '')];
+});
 const source = arg('source');
 const commit = arg('commit');
 const dest = arg('dest');

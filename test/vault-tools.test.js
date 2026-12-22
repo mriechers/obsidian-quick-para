@@ -81,3 +81,20 @@ test('nested workspace and cache folders are excluded by both the check and the 
 test('a child folder whose name starts with two dots is still inside its parent', () => {
     assert.match(forbiddenDestReason(path.join(HOME, 'Documents', '..vault'), { extraForbidden: [] }), /synced folder/);
 });
+
+test('run-test plugin modes never enable Git or Local REST API', () => {
+    const { enabledPluginsFor } = require('../scripts/vault-tools/run-test.js');
+    const baseline = ['dataview', 'obsidian-git', 'quick-para', 'obsidian-local-rest-api', 'templater-obsidian'];
+    assert.deepEqual(enabledPluginsFor('qp', baseline), ['quick-para']);
+    assert.deepEqual(enabledPluginsFor('full', baseline), ['dataview', 'quick-para', 'templater-obsidian']);
+    assert.deepEqual(enabledPluginsFor('control', baseline), ['dataview', 'templater-obsidian']);
+});
+
+test('run-test counts note writes apart from config changes, including renames', () => {
+    const { classifyStatus } = require('../scripts/vault-tools/run-test.js');
+    const porcelain = [' M 0 - INBOX/A.md', '?? .obsidian/workspace.json', 'R  new/B.md', 'old/B.md', ' D gone.md', ''].join('\0');
+    assert.deepEqual(classifyStatus(porcelain), {
+        notes: [{ code: 'M', file: '0 - INBOX/A.md' }, { code: 'R', file: 'new/B.md' }, { code: 'D', file: 'gone.md' }],
+        other: [{ code: '??', file: '.obsidian/workspace.json' }]
+    });
+});
