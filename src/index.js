@@ -373,6 +373,44 @@ class SetupWizardModal extends Modal {
 // TAGGING MANAGER
 // ============================================================================
 
+/**
+ * Work out which plugin-owned frontmatter keys need to change for a note.
+ * Pure: reads `current`, never mutates it. Returns only the keys whose values
+ * differ, or null when the note already matches (contract clause G14).
+ */
+function planParaFrontmatter(current, { propertyName, paraLocation, subfolderTags, archiveDate, createdDate }) {
+    const rawTags = Array.isArray(current.tags)
+        ? current.tags.map(tag => tag.toString())
+        : current.tags
+            ? [current.tags.toString()]
+            : [];
+
+    // Drop old para/* tags and tags the plugin manages, keep everything else
+    // (including context tags from earlier locations)
+    const keptTags = rawTags.filter(tag => {
+        const lower = tag.toLowerCase();
+        return !tag.startsWith('para/') &&
+            lower !== 'templates' &&
+            lower !== 'template' &&
+            lower !== 'resources' &&
+            lower !== 'all';
+    });
+    const nextTags = Array.from(new Set(keptTags));
+    for (const subfolderTag of subfolderTags) {
+        if (!nextTags.includes(subfolderTag)) nextTags.push(subfolderTag);
+    }
+
+    const desired = { tags: ['all', ...nextTags], [propertyName]: paraLocation };
+    if (archiveDate && !current.archived) desired.archived = archiveDate;
+    if (!current.created && createdDate) desired.created = createdDate;
+
+    const changes = {};
+    for (const [key, value] of Object.entries(desired)) {
+        if (JSON.stringify(current[key]) !== JSON.stringify(value)) changes[key] = value;
+    }
+    return Object.keys(changes).length ? changes : null;
+}
+
 class TaggingManager {
     constructor(app, settings, profiler) {
         this.app = app;
@@ -469,62 +507,26 @@ class TaggingManager {
             ? new Date().toISOString().split('T')[0]
             : null;
 
+        const plan = {
+            propertyName: this.settings.tagging.propertyName || 'para',
+            paraLocation,
+            subfolderTags: this.settings.tagging.persistSubfolderTags ? subfolderTags : [],
+            archiveDate,
+            createdDate
+        };
+
+        // G14: write only when a plugin-owned value would change, so notes that
+        // already match their folder (e.g. a pre-written bulk move) are left alone
+        const cached = this.app.metadataCache?.getFileCache(file)?.frontmatter;
+        if (cached && !planParaFrontmatter(cached, plan)) {
+            this.profiler?.increment('tagging:skip:unchanged');
+            this.profiler?.end(timer, { ...context, reason: 'unchanged' });
+            return;
+        }
+
         try {
-            // Update the frontmatter
             await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
-                const rawTags = Array.isArray(frontmatter.tags)
-                    ? frontmatter.tags.map(tag => tag.toString())
-                    : frontmatter.tags
-                        ? [frontmatter.tags.toString()]
-                        : [];
-
-                // Remove old PARA tags (in case they exist from old plugin version)
-                // Keep all other tags (including subfolder tags from previous locations)
-                let filteredTags = rawTags.filter(tag => !tag.startsWith('para/'));
-
-                // Remove template-specific tags that shouldn't propagate
-                filteredTags = filteredTags.filter(tag => {
-                    const tagStr = String(tag).toLowerCase();
-                    return tagStr !== 'templates' &&
-                           tagStr !== 'template' &&
-                           tagStr !== 'resources' &&
-                           tagStr !== 'all';  // We'll re-add 'all' later
-                });
-
-                // Optionally migrate old tags
-                if (this.settings.tagging.migrateOldTags) {
-                    // Migration already happens above by removing para/* tags
-                    if (this.settings.diagnostics.profilingEnabled) { console.log('Quick PARA: Migrated old para/* tags'); }
-                }
-
-                // Build new tag list
-                const nextTags = Array.from(new Set(filteredTags));
-
-                // Add subfolder tags (these persist even after moving, if enabled)
-                if (this.settings.tagging.persistSubfolderTags) {
-                    for (const subfolderTag of subfolderTags) {
-                        if (!nextTags.includes(subfolderTag)) {
-                            nextTags.push(subfolderTag);
-                        }
-                    }
-                }
-
-                // Always include 'all' tag first
-                frontmatter.tags = ['all', ...nextTags];
-
-                // Set PARA location as a property (configurable name)
-                const propertyName = this.settings.tagging.propertyName || 'para';
-                frontmatter[propertyName] = paraLocation;
-
-                // Add archived date if moving to archive
-                if (archiveDate && !frontmatter.archived) {
-                    frontmatter.archived = archiveDate;
-                }
-
-                // Add created date if missing
-                if (!frontmatter.created && createdDate) {
-                    frontmatter.created = createdDate;
-                }
+                Object.assign(frontmatter, planParaFrontmatter(frontmatter, plan));
             });
 
             // Only log in verbose mode or when profiling
@@ -2750,3 +2752,7 @@ module.exports = class QuickParaPlugin extends Plugin {
         }
     }
 };
+
+// Exposed for tests; Obsidian loads only the default export.
+module.exports.TaggingManager = TaggingManager;
+module.exports.planParaFrontmatter = planParaFrontmatter;
