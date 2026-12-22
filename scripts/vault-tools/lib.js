@@ -22,19 +22,57 @@ const CREDENTIAL_FILES = [
 ];
 
 // Paths that are machine-specific or caches, so they make no sense in a copy.
-const EXCLUDED_PREFIXES = ['.trash/', '.obsidian/workspace', '.obsidian/cache'];
+// Each entry is a path prefix and the matching git glob, so whole folders are
+// excluded with one pathspec instead of one per file.
+const EXCLUDED_PREFIXES = [
+    { prefix: '.trash/', glob: '.trash/**' },
+    { prefix: '.obsidian/workspace', glob: '.obsidian/workspace*' },
+    { prefix: '.obsidian/cache', glob: '.obsidian/cache*' }
+];
 
-function isExcluded(relPath) {
-    return CREDENTIAL_FILES.includes(relPath) || EXCLUDED_PREFIXES.some(p => relPath.startsWith(p));
+function isExcluded(relPath, extraFiles = []) {
+    return CREDENTIAL_FILES.includes(relPath) || extraFiles.includes(relPath) ||
+        EXCLUDED_PREFIXES.some(({ prefix }) => relPath.startsWith(prefix));
 }
 
+// git pathspecs that leave out everything isExcluded() matches
+function exclusionPathspecs(extraFiles = []) {
+    return [
+        ...[...CREDENTIAL_FILES, ...extraFiles].map(f => `:(exclude,literal)${f}`),
+        ...EXCLUDED_PREFIXES.map(({ glob }) => `:(exclude,glob)${glob}`)
+    ];
+}
+
+// Syncthing's config lives in different places on macOS and Linux
+const SYNCTHING_CONFIGS = [
+    path.join(HOME, 'Library', 'Application Support', 'Syncthing', 'config.xml'),
+    path.join(HOME, '.local', 'state', 'syncthing', 'config.xml'),
+    path.join(HOME, '.config', 'syncthing', 'config.xml')
+];
+
 // Folder paths Syncthing syncs, read from its config (paths only, nothing else).
-function syncthingFolders(configPath = path.join(HOME, 'Library', 'Application Support', 'Syncthing', 'config.xml')) {
-    let xml;
-    try { xml = fs.readFileSync(configPath, 'utf8'); } catch { return []; }
+function syncthingFolders(configPaths = SYNCTHING_CONFIGS) {
     const folders = [];
-    for (const match of xml.matchAll(/<folder\b[^>]*\bpath="([^"]+)"/g)) folders.push(match[1].replace(/^~/, HOME));
+    for (const configPath of configPaths) {
+        let xml;
+        try { xml = fs.readFileSync(configPath, 'utf8'); } catch { continue; }
+        for (const match of xml.matchAll(/<folder\b[^>]*\bpath="([^"]+)"/g)) folders.push(match[1].replace(/^~/, HOME));
+    }
     return folders;
+}
+
+// Resolve symlinks even when the path doesn't exist yet, by resolving its
+// nearest existing ancestor; a symlink must not smuggle a copy into a synced folder.
+function realPath(p) {
+    let current = path.resolve(p);
+    const missing = [];
+    while (!fs.existsSync(current)) {
+        missing.unshift(path.basename(current));
+        const parent = path.dirname(current);
+        if (parent === current) break;
+        current = parent;
+    }
+    return path.join(fs.realpathSync(current), ...missing);
 }
 
 function isInside(child, parent) {
@@ -44,12 +82,13 @@ function isInside(child, parent) {
 
 // Returns a reason string when `dest` must not be written to, otherwise null.
 function forbiddenDestReason(dest, { source, extraForbidden = syncthingFolders() } = {}) {
-    const resolved = path.resolve(dest);
-    if (source && (isInside(resolved, path.resolve(source)) || isInside(path.resolve(source), resolved))) {
-        return `destination overlaps the source vault (${source})`;
+    const resolved = realPath(dest);
+    if (source) {
+        const src = realPath(source);
+        if (isInside(resolved, src) || isInside(src, resolved)) return `destination overlaps the source vault (${source})`;
     }
     for (const folder of [...ALWAYS_FORBIDDEN, ...extraForbidden]) {
-        if (isInside(resolved, path.resolve(folder))) return `destination is inside a synced folder (${folder})`;
+        if (isInside(resolved, realPath(folder))) return `destination is inside a synced folder (${folder})`;
     }
     return null;
 }
@@ -91,4 +130,4 @@ function diffSnapshots(before, after) {
     return result;
 }
 
-module.exports = { CREDENTIAL_FILES, isExcluded, syncthingFolders, forbiddenDestReason, snapshot, diffSnapshots };
+module.exports = { CREDENTIAL_FILES, isExcluded, exclusionPathspecs, syncthingFolders, forbiddenDestReason, snapshot, diffSnapshots };

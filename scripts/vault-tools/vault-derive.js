@@ -5,17 +5,19 @@
 // leaves out credential settings files, and starts as a fresh git repo whose
 // single commit is the clean baseline every test diffs against.
 //
-// Usage: node scripts/vault-tools/vault-derive.js --source ~/MarkBrain --commit e659a76 --dest ~/test-vaults/markbrain-derived/<id>
+// Usage: node scripts/vault-tools/vault-derive.js --source ~/MarkBrain --commit e659a76 --dest ~/test-vaults/markbrain-derived/<id> [--exclude <path>]...
+// --exclude (repeatable) leaves out another file, e.g. a plugin's data.json that holds a token.
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { isExcluded, forbiddenDestReason, CREDENTIAL_FILES } = require('./lib.js');
+const { isExcluded, exclusionPathspecs, forbiddenDestReason, CREDENTIAL_FILES } = require('./lib.js');
 
 function arg(name) {
     const i = process.argv.indexOf(`--${name}`);
     return i > -1 ? process.argv[i + 1] : undefined;
 }
 
+const extraExcludes = process.argv.flatMap((a, i) => a === '--exclude' ? [process.argv[i + 1]] : []);
 const source = arg('source');
 const commit = arg('commit');
 const dest = arg('dest');
@@ -33,16 +35,29 @@ const fullCommit = git(source, 'rev-parse', '--verify', `${commit}^{commit}`);
 
 // List the commit's files and archive all but the excluded ones, named as
 // exclusions, so excluded files never reach the destination disk at all.
-const allFiles = git(source, 'ls-tree', '-r', '-z', '--name-only', fullCommit).split('\0').filter(Boolean);
-const excluded = allFiles.filter(f => isExcluded(f));
-const kept = allFiles.filter(f => !isExcluded(f));
+// Gitlinks (mode 160000, e.g. a committed worktree) are pointers to other repos,
+// not files; git archive turns them into empty folders, so they aren't counted.
+const allFiles = git(source, 'ls-tree', '-r', '-z', fullCommit).split('\0').filter(Boolean)
+    .filter(entry => !entry.startsWith('160000 '))
+    .map(entry => entry.slice(entry.indexOf('\t') + 1));
+const excluded = allFiles.filter(f => isExcluded(f, extraExcludes));
+const kept = allFiles.filter(f => !isExcluded(f, extraExcludes));
 
 fs.mkdirSync(dest, { recursive: true });
 const tar = path.join(dest, '.vault-derive.tar');
-const exclusions = excluded.map(f => `:(exclude,literal)${f}`);
-execFileSync('git', ['-C', source, 'archive', '--format=tar', `--output=${tar}`, fullCommit, '--', '.', ...exclusions]);
+execFileSync('git', ['-C', source, 'archive', '--format=tar', `--output=${tar}`, fullCommit, '--', '.', ...exclusionPathspecs(extraExcludes)]);
 execFileSync('tar', ['-xf', tar, '-C', dest]);
 fs.rmSync(tar);
+
+// export-ignore attributes can drop files from an archive; fail loudly if the
+// copy doesn't hold exactly the files we meant to keep.
+const countFiles = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+    .reduce((n, e) => n + (e.isDirectory() ? countFiles(path.join(dir, e.name)) : e.isFile() ? 1 : 0), 0);
+const extracted = countFiles(dest);
+if (extracted !== kept.length) {
+    console.error(`Copy is incomplete: expected ${kept.length} files, found ${extracted}. Check the source's .gitattributes (export-ignore).`);
+    process.exit(1);
+}
 
 const manifest = {
     tool: 'vault-derive',
@@ -57,7 +72,8 @@ fs.writeFileSync(path.join(dest, '.vault-derive.json'), JSON.stringify(manifest,
 
 // Fresh repo: this copy is private and new, so staging everything is safe here
 git(dest, 'init', '-q', '-b', 'main');
-git(dest, 'add', '.');
+// --force so a .gitignore in the vault can't keep files out of the baseline
+git(dest, 'add', '--force', '.');
 git(dest, '-c', 'user.name=vault-derive', '-c', 'user.email=vault-derive@localhost', 'commit', '-q', '-m', `baseline: ${path.basename(path.resolve(source))} @ ${fullCommit.slice(0, 7)}`);
 
 console.log(`Derived ${kept.length} files from ${source} @ ${fullCommit.slice(0, 7)} into ${dest}`);

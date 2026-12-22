@@ -57,3 +57,17 @@ test('a snapshot diff separates content writes from mtime-only touches', () => {
     });
     assert.equal(Object.keys(before.files).includes('.git/HEAD'), false);
 });
+
+test('derive refuses a destination reached through a symlink into a synced folder', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vault-derive-')));
+    const synced = path.join(root, 'Synced');
+    fs.mkdirSync(synced);
+    fs.symlinkSync(synced, path.join(root, 'innocent-link'));
+
+    assert.match(forbiddenDestReason(path.join(root, 'innocent-link', 'copy'), { extraForbidden: [synced] }), /synced folder/);
+});
+
+test('an extra --exclude file is left out like the built-in credential files', () => {
+    assert.equal(isExcluded('.obsidian/plugins/some-sync/data.json', ['.obsidian/plugins/some-sync/data.json']), true);
+    assert.equal(isExcluded('.obsidian/plugins/some-sync/data.json'), false);
+});
