@@ -373,11 +373,6 @@ class SetupWizardModal extends Modal {
 // TAGGING MANAGER
 // ============================================================================
 
-/**
- * Work out which plugin-owned frontmatter keys need to change for a note.
- * Pure: reads `current`, never mutates it. Returns only the keys whose values
- * differ, or null when the note already matches (contract clause G14).
- */
 // G7: para_history records real folder moves only, as {from, to, date}.
 // Returns the new history, or null when nothing should be appended.
 function planParaHistory(history, { from, to, date }) {
@@ -389,6 +384,11 @@ function planParaHistory(history, { from, to, date }) {
     return [...entries, { from, to, date }];
 }
 
+/**
+ * Work out which plugin-owned frontmatter keys need to change for a note.
+ * Pure: reads `current`, never mutates it. Returns only the keys whose values
+ * differ, or null when the note already matches (contract clause G14).
+ */
 function planParaFrontmatter(current, { propertyName, paraLocation, subfolderTags, archiveDate, createdDate }) {
     const rawTags = Array.isArray(current.tags)
         ? current.tags.map(tag => tag.toString())
