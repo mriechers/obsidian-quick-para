@@ -6,6 +6,8 @@ Plugin-agnostic tools for testing against a copy of a real vault. They have no d
 |---|---|---|---|
 | `vault-derive.js` | A git-tracked vault and a commit | A disposable copy with a clean one-commit git baseline | No, deterministic |
 | `vault-writes.js` | A vault folder | A snapshot of every file's hash and mtime, and a diff between two snapshots | No, deterministic |
+| `apply-manifest.js` | A derived vault and a bulk-move manifest (obsidian-PARA-skills `BULK-MOVES.md`, version 1) | One commit on a `moves/<id>` branch: notes moved, listed keys set, history appended | No, deterministic |
+| `run-test.js` | A derived vault, a scenario, a plugin set, a plugin build | A pass/fail result in `~/test-vaults/results/`, and the observed writes kept on a `run/…` branch | No, deterministic; you open and close Obsidian when asked |
 
 ## Safety rules the tools enforce
 
@@ -39,6 +41,36 @@ node scripts/vault-tools/vault-writes.js diff before.json after.json
 
 `diff` lists `added`, `removed`, `contentChanged` and `touchedOnly`, and exits 0 only when there are no writes (`touchedOnly` doesn't count as a write). Keep snapshot files outside the vault so they don't show up as changes.
 
+## Run the bulk-move safety test (#37)
+
+**What it answers:** after a bulk-move PR merges, does Quick PARA rewrite any note? Pass = **zero note writes**.
+
+**One-time setup** (already done for `e659a76-20261222`):
+
+```bash
+V=~/test-vaults/markbrain-derived/e659a76-20261222
+node scripts/vault-tools/vault-derive.js --source ~/MarkBrain --commit e659a76 --dest "$V"
+node scripts/vault-tools/apply-manifest.js "$V" ~/MarkBrain/.claude/bulk-moves/2026-12-22-meetings.json
+npm run build   # master's build, which run 1-2 and 5 install
+```
+
+`apply-manifest` refuses to change anything if any note's content differs from what the manifest was planned against.
+
+**The runs.** Each one starts from the clean baseline, and the script tells you when to open and close the vault in Obsidian. It never touches the Obsidian app itself. Obsidian Git and Local REST API are never enabled.
+
+| # | Command (after `V=…` above) | What it measures | Expected |
+|---|---|---|---|
+| 1 | `node scripts/vault-tools/run-test.js "$V" startup --plugins qp --build .` | master, opening the vault | 0 note writes |
+| 2 | `node scripts/vault-tools/run-test.js "$V" merge --branch moves/2026-12-22-meetings --plugins qp --build .` | master, bulk merge while open. **The gate for obsidian-PARA-skills bulk PRs.** | 0 note writes |
+| 3 | `node scripts/vault-tools/run-test.js "$V" startup --plugins qp --build .worktrees/legacy-deployed` | the build MarkBrain runs today | recorded |
+| 4 | `node scripts/vault-tools/run-test.js "$V" merge --branch moves/2026-12-22-meetings --plugins qp --build .worktrees/legacy-deployed` | the same, bulk merge | recorded (likely writes) |
+| 5 | `node scripts/vault-tools/run-test.js "$V" merge --branch moves/2026-12-22-meetings --plugins full --build .` | your full plugin set with master | informational |
+| 6 | `node scripts/vault-tools/run-test.js "$V" merge --branch moves/2026-12-22-meetings --plugins control` | full set without Quick PARA | subtract from run 5 |
+
+Startup runs wait 60 s after you say the vault has loaded; merge runs wait 10 s, merge, then wait 180 s (`--wait` changes it).
+
+**Reading a result:** the script prints the note writes, notes touched with identical content, and other changed files (Obsidian's own config and caches). `git -C "$V" show run/<id>` shows exactly what was written. Results are JSON files in `~/test-vaults/results/`.
+
 ## Tests
 
-`npm test` covers the refusal rules, the exclusions and the diff logic (`test/vault-tools.test.js`).
+`npm test` covers the refusal rules, exclusions, diff logic, plugin modes and status parsing (`test/vault-tools.test.js`), and the manifest apply (`test/apply-manifest.test.js`).

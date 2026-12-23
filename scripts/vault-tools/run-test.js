@@ -1,0 +1,158 @@
+#!/usr/bin/env node
+// Guided write test in a derived vault. The script does all the git and file work;
+// you open and close the vault in Obsidian when it asks, so nothing here ever
+// automates the Obsidian app (and can't act on any other vault's window).
+//
+//   startup: open the vault, wait, count writes.
+//   merge:   open the vault, merge a bulk-move branch while it's open, wait, count writes.
+//
+// A write is any note (.md) whose content differs from the committed state, plus any
+// note added or deleted. Notes with a new mtime but identical content are listed apart.
+//
+// Usage:
+//   node scripts/vault-tools/run-test.js <derived vault> startup --plugins qp|full|control [--build <dir>] [--wait 60]
+//   node scripts/vault-tools/run-test.js <derived vault> merge --branch <moves branch> --plugins qp|full|control [--build <dir>] [--wait 180]
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const readline = require('readline');
+const { execFileSync } = require('child_process');
+const { forbiddenDestReason } = require('./lib.js');
+
+// Plugins that must never run in a test vault: Git would commit inside the test
+// repo, and Local REST API would compete for the live vault's port.
+const NEVER_ENABLE = ['obsidian-git', 'obsidian-local-rest-api'];
+const PLUGIN_ID = 'quick-para';
+
+function enabledPluginsFor(mode, baseline) {
+    const safe = baseline.filter(id => !NEVER_ENABLE.includes(id));
+    if (mode === 'qp') return [PLUGIN_ID];
+    if (mode === 'full') return safe.includes(PLUGIN_ID) ? safe : [...safe, PLUGIN_ID];
+    if (mode === 'control') return safe.filter(id => id !== PLUGIN_ID);
+    throw new Error(`Unknown --plugins mode: ${mode}`);
+}
+
+// Split `git status --porcelain -z` entries into note writes and everything else.
+function classifyStatus(porcelainZ) {
+    const notes = [];
+    const other = [];
+    const entries = porcelainZ.split('\0').filter(Boolean);
+    for (let i = 0; i < entries.length; i++) {
+        const code = entries[i].slice(0, 2);
+        const file = entries[i].slice(3);
+        if (code[0] === 'R' || code[0] === 'C') i++; // rename/copy carries its source as the next entry
+        (file.endsWith('.md') ? notes : other).push({ code: code.trim(), file });
+    }
+    return { notes, other };
+}
+
+module.exports = { enabledPluginsFor, classifyStatus, NEVER_ENABLE };
+
+function arg(name, fallback) {
+    const i = process.argv.indexOf(`--${name}`);
+    return i > -1 ? process.argv[i + 1] : fallback;
+}
+
+async function main() {
+    const [vault, scenario] = process.argv.slice(2);
+    const mode = arg('plugins');
+    const build = arg('build');
+    const branch = arg('branch');
+    const waitSeconds = Number(arg('wait', scenario === 'merge' ? 180 : 60));
+    if (!vault || !['startup', 'merge'].includes(scenario) || !mode || (scenario === 'merge' && !branch)) {
+        console.error('Usage: run-test.js <derived vault> startup|merge --plugins qp|full|control [--build <dir>] [--branch <moves branch>] [--wait <s>]');
+        process.exit(2);
+    }
+
+    // Guard: only ever operate on a vault that vault-derive made
+    const vaultDir = path.resolve(vault);
+    if (!fs.existsSync(path.join(vaultDir, '.vault-derive.json'))) { console.error('Refusing: not a derived vault (no .vault-derive.json)'); process.exit(1); }
+    const reason = forbiddenDestReason(vaultDir);
+    if (reason) { console.error(`Refusing: ${reason}`); process.exit(1); }
+
+    const git = (...args) => execFileSync('git', ['-C', vaultDir, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 }).trim();
+    const commit = (message) => git('-c', 'user.name=run-test', '-c', 'user.email=run-test@localhost', 'commit', '-q', '--allow-empty', '-m', message);
+    // Read answers as a line stream, so typed and piped input both work
+    const rl = readline.createInterface({ input: process.stdin });
+    const lines = rl[Symbol.asyncIterator]();
+    const ask = async (q) => {
+        process.stdout.write(`\n>> ${q}\n   Press Enter to continue. `);
+        const { done } = await lines.next();
+        if (done) throw new Error('Input ended before the run finished; nothing was measured');
+    };
+    const wait = (s, label) => new Promise(resolve => {
+        let left = s;
+        const tick = setInterval(() => { left -= 10; if (left > 0) process.stdout.write(`   ${label}: ${left}s left\n`); }, 10_000);
+        setTimeout(() => { clearInterval(tick); resolve(); }, s * 1000);
+    });
+
+    await ask(`Close the test vault in Obsidian if it is open:\n   ${vaultDir}`);
+
+    // Start every run from the clean baseline on a fresh branch
+    git('checkout', '-q', '-f', 'main');
+    git('clean', '-fdq');
+    const runId = `${scenario}-${mode}-${build ? path.basename(path.resolve(build)) : 'installed'}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    git('checkout', '-q', '-b', `run/${runId}`);
+
+    // Setup: which plugins are on, and which Quick PARA build is installed
+    const pluginsFile = path.join(vaultDir, '.obsidian', 'community-plugins.json');
+    const baseline = JSON.parse(fs.readFileSync(pluginsFile, 'utf8'));
+    fs.writeFileSync(pluginsFile, JSON.stringify(enabledPluginsFor(mode, baseline), null, 2) + '\n');
+    if (build) {
+        const target = path.join(vaultDir, '.obsidian', 'plugins', PLUGIN_ID);
+        fs.mkdirSync(target, { recursive: true });
+        for (const f of ['main.js', 'manifest.json', 'styles.css']) {
+            if (fs.existsSync(path.join(build, f))) fs.copyFileSync(path.join(build, f), path.join(target, f));
+        }
+    }
+    git('add', '--force', '.obsidian');
+    commit(`setup: plugins=${mode} build=${build || 'as derived'}`);
+
+    const openedAt = Date.now();
+    await ask(`Open this folder in Obsidian ("Open folder as vault"; choose "Trust" if asked about plugins):\n   ${vaultDir}\n   Wait until it has finished loading.`);
+
+    let measureFrom = openedAt;
+    if (scenario === 'merge') {
+        await wait(10, 'settling before the merge');
+        measureFrom = Date.now();
+        git('-c', 'user.name=run-test', '-c', 'user.email=run-test@localhost', 'merge', '-q', '--no-ff', '--no-edit', branch);
+        console.log(`   Merged ${branch} while the vault is open.`);
+    }
+    await wait(waitSeconds, 'watching for writes');
+
+    // Measure before closing, so the result reflects only what happened while open
+    const { notes, other } = classifyStatus(git('status', '--porcelain', '-z', '--untracked-files=all'));
+    const written = new Set(notes.map(n => n.file));
+    const touchedOnly = git('ls-files', '-z').split('\0').filter(f => f.endsWith('.md') && !written.has(f))
+        .filter(f => { try { return fs.statSync(path.join(vaultDir, f)).mtimeMs > measureFrom + 1000; } catch { return false; } });
+
+    await ask('Close the test vault window in Obsidian now.');
+    rl.close();
+
+    // Keep what the plugins wrote on the run branch for inspection, then reset
+    git('add', '--force', '-A');
+    commit('observed: writes made while the vault was open');
+    git('checkout', '-q', '-f', 'main');
+    git('clean', '-fdq');
+
+    const result = {
+        runId, scenario, plugins: mode, build: build ? path.resolve(build) : null, branch: branch || null,
+        waitSeconds, vault: vaultDir, at: new Date().toISOString(),
+        noteWrites: notes, touchedOnly, otherChanges: other,
+        pass: notes.length === 0
+    };
+    const resultsDir = path.join(os.homedir(), 'test-vaults', 'results');
+    fs.mkdirSync(resultsDir, { recursive: true });
+    const out = path.join(resultsDir, `${runId}.json`);
+    fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
+
+    console.log(`\nNote writes: ${notes.length}`);
+    for (const n of notes) console.log(`  ${n.code} ${n.file}`);
+    console.log(`Notes touched with identical content: ${touchedOnly.length}`);
+    console.log(`Other changed files (config, caches): ${other.length}`);
+    console.log(`Inspect: git -C "${vaultDir}" show run/${runId}`);
+    console.log(`Result saved: ${out}`);
+    console.log(result.pass ? 'RESULT: PASS (no note writes)' : 'RESULT: FAIL (notes were written)');
+}
+
+if (require.main === module) main().catch(err => { console.error(err.message); process.exit(1); });
