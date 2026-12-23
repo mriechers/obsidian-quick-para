@@ -1,237 +1,103 @@
 #!/bin/bash
 #
-# deploy.sh - Deploy Obsidian plugin to test or production vaults
+# deploy.sh - install this checkout's build of Quick PARA into a vault.
 #
 # Usage:
-#   ./deploy.sh [--test|--prod|--both] [--setup]
+#   ./deploy.sh --test | --prod [--force]
+#   ./deploy.sh --setup
 #
-# Options:
-#   --test    Deploy to test vault only (default)
-#   --prod    Deploy to production vault only
-#   --both    Deploy to both vaults
-#   --setup   Configure vault paths interactively
+# What it guarantees (issue #35):
+#   - It always builds, and refuses unless the fresh build equals the committed
+#     main.js on a clean tree, so what's deployed is exactly a known commit.
+#   - It backs up whatever is installed before replacing it, and writes a
+#     .deployed-from stamp (commit, build time, sha256) next to the plugin.
+#   - It refuses to replace a build it didn't deploy (no stamp), or one
+#     deployed from a commit this checkout doesn't contain, unless --force.
+#   - It only copies main.js, manifest.json and styles.css; data.json (your
+#     settings) is never touched.
 #
-# Configuration:
-#   Vault paths are stored in .env.local (gitignored). Run --setup to configure.
-#   Alternatively, set environment variables:
-#   - OBSIDIAN_PROD_VAULT: Path to production vault
-#   - OBSIDIAN_TEST_VAULT: Path to test vault
+# Vault paths come from OBSIDIAN_TEST_VAULT / OBSIDIAN_PROD_VAULT, or from
+# .env.local (gitignored, written by --setup). Environment variables win.
 
-set -e
+set -euo pipefail
+cd "$(dirname "$0")"
 
-# ============================================================================
-# CONFIGURATION
-# ============================================================================
-
-# Load configuration from .env.local if it exists (this file is gitignored)
+ENV_TEST="${OBSIDIAN_TEST_VAULT:-}"
+ENV_PROD="${OBSIDIAN_PROD_VAULT:-}"
 if [ -f ".env.local" ]; then
+    # shellcheck disable=SC1091
     source .env.local
 fi
+TEST_VAULT="${ENV_TEST:-${OBSIDIAN_TEST_VAULT:-}}"
+PROD_VAULT="${ENV_PROD:-${OBSIDIAN_PROD_VAULT:-}}"
 
-# Fallback defaults (will prompt for setup if not configured)
-PROD_VAULT="${OBSIDIAN_PROD_VAULT:-}"
-TEST_VAULT="${OBSIDIAN_TEST_VAULT:-}"
+PLUGIN_ID=$(node -p "require('./manifest.json').id")
+VERSION=$(node -p "require('./manifest.json').version")
 
-# Plugin ID (folder name in .obsidian/plugins/)
-# Defaults to the manifest.json id field, or current directory name
-if [ -f "manifest.json" ]; then
-    PLUGIN_ID=$(grep -o '"id"[[:space:]]*:[[:space:]]*"[^"]*"' manifest.json | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
-fi
-PLUGIN_ID="${PLUGIN_ID:-$(basename "$(pwd)")}"
+ok()   { echo "✓ $1"; }
+fail() { echo "✗ $1" >&2; exit 1; }
 
-# ============================================================================
-# SCRIPT LOGIC
-# ============================================================================
-
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m' # No Color
-
-print_status() { echo -e "${GREEN}✓${NC} $1"; }
-print_warning() { echo -e "${YELLOW}⚠${NC} $1"; }
-print_error() { echo -e "${RED}✗${NC} $1"; }
-print_info() { echo -e "${BLUE}ℹ${NC} $1"; }
-
-# Interactive setup function
 run_setup() {
-    echo ""
-    echo "Obsidian Plugin Deployment Setup"
-    echo "─────────────────────────────────────────"
-    echo ""
-    echo "This will configure your local vault paths."
-    echo "The configuration is saved to .env.local (gitignored)."
-    echo ""
-
-    # Get test vault path
-    echo "Enter the path to your TEST vault:"
-    echo "(e.g., ~/Library/Mobile Documents/iCloud~md~obsidian/Documents/Test Vault)"
-    read -r -p "> " input_test_vault
-
-    # Expand ~ to home directory
-    input_test_vault="${input_test_vault/#\~/$HOME}"
-
-    if [ ! -d "$input_test_vault" ]; then
-        print_warning "Directory doesn't exist: $input_test_vault"
-        read -r -p "Create it? [y/N] " create_test
-        if [[ "$create_test" =~ ^[Yy]$ ]]; then
-            mkdir -p "$input_test_vault"
-            print_status "Created: $input_test_vault"
-        fi
-    fi
-
-    echo ""
-    echo "Enter the path to your PRODUCTION vault:"
-    echo "(e.g., ~/Library/Mobile Documents/iCloud~md~obsidian/Documents/MarkBrain)"
-    read -r -p "> " input_prod_vault
-
-    # Expand ~ to home directory
-    input_prod_vault="${input_prod_vault/#\~/$HOME}"
-
-    if [ ! -d "$input_prod_vault" ]; then
-        print_warning "Directory doesn't exist: $input_prod_vault"
-        read -r -p "Create it? [y/N] " create_prod
-        if [[ "$create_prod" =~ ^[Yy]$ ]]; then
-            mkdir -p "$input_prod_vault"
-            print_status "Created: $input_prod_vault"
-        fi
-    fi
-
-    # Write to .env.local
-    cat > .env.local << EOF
-# Obsidian vault paths for plugin deployment
-# This file is gitignored - safe to store local paths here
-
-OBSIDIAN_TEST_VAULT="$input_test_vault"
-OBSIDIAN_PROD_VAULT="$input_prod_vault"
-EOF
-
-    echo ""
-    print_status "Configuration saved to .env.local"
-    echo ""
-    echo "You can now run ./deploy.sh to deploy your plugin."
+    read -r -p "Path to your TEST vault: " t
+    read -r -p "Path to your PRODUCTION vault: " p
+    printf '# Vault paths for deploy.sh (gitignored)\nOBSIDIAN_TEST_VAULT="%s"\nOBSIDIAN_PROD_VAULT="%s"\n' "${t/#\~/$HOME}" "${p/#\~/$HOME}" > .env.local
+    ok "Saved to .env.local"
     exit 0
 }
 
-# Check if setup is needed
-check_setup() {
-    if [ -z "$TEST_VAULT" ] && [ -z "$PROD_VAULT" ]; then
-        print_warning "No vault paths configured."
-        echo ""
-        echo "Run './deploy.sh --setup' to configure vault paths,"
-        echo "or set environment variables OBSIDIAN_TEST_VAULT and OBSIDIAN_PROD_VAULT."
-        exit 1
-    fi
-}
-
-# Parse arguments
-TARGET="test"  # Default to test vault
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        --test) TARGET="test"; shift ;;
-        --prod) TARGET="prod"; shift ;;
-        --both) TARGET="both"; shift ;;
-        --setup) run_setup; exit 0 ;;
-        --help|-h)
-            echo "Usage: ./deploy.sh [--test|--prod|--both] [--setup]"
-            echo ""
-            echo "Options:"
-            echo "  --test    Deploy to test vault only (default)"
-            echo "  --prod    Deploy to production vault only"
-            echo "  --both    Deploy to both vaults"
-            echo "  --setup   Configure vault paths interactively"
-            echo ""
-            echo "Configuration:"
-            echo "  Vault paths are stored in .env.local (gitignored)."
-            echo "  Run --setup to configure, or set environment variables:"
-            echo "    OBSIDIAN_PROD_VAULT  Path to production vault"
-            echo "    OBSIDIAN_TEST_VAULT  Path to test vault"
-            exit 0
-            ;;
-        *)
-            print_error "Unknown option: $1"
-            exit 1
-            ;;
+TARGET=""
+FORCE=0
+for arg in "$@"; do
+    case "$arg" in
+        --test) TARGET="test" ;;
+        --prod) TARGET="prod" ;;
+        --force) FORCE=1 ;;
+        --setup) run_setup ;;
+        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) fail "Unknown option: $arg" ;;
     esac
 done
+[ -n "$TARGET" ] || fail "Say where to deploy: --test or --prod"
 
-# Ensure setup is done before deploying
-check_setup
+if [ "$TARGET" = "test" ]; then VAULT="$TEST_VAULT"; else VAULT="$PROD_VAULT"; fi
+[ -n "$VAULT" ] || fail "No $TARGET vault configured (set OBSIDIAN_$(echo "$TARGET" | tr a-z A-Z)_VAULT or run --setup)"
+VAULT="${VAULT/#\~/$HOME}"
+[ -d "$VAULT/.obsidian" ] || fail "Not an Obsidian vault (no .obsidian folder): $VAULT"
 
-# Verify we're in a plugin directory
-if [ ! -f "manifest.json" ]; then
-    print_error "manifest.json not found. Run this script from the plugin directory."
-    exit 1
+# 1. Clean tree, then build, then still clean: the build is the committed main.js
+[ -z "$(git status --porcelain --untracked-files=no)" ] || fail "Uncommitted changes; commit or stash them first"
+npm run build --silent
+[ -z "$(git status --porcelain --untracked-files=no)" ] || fail "A fresh build differs from the committed main.js; rebuild and commit it first"
+COMMIT=$(git rev-parse HEAD)
+SHA=$(shasum -a 256 main.js | cut -d' ' -f1)
+
+# 2. Only replace a build this script deployed from history this checkout contains
+PLUGIN_DIR="$VAULT/.obsidian/plugins/$PLUGIN_ID"
+STAMP="$PLUGIN_DIR/.deployed-from"
+if [ -f "$PLUGIN_DIR/main.js" ] && [ "$FORCE" -ne 1 ]; then
+    if [ ! -f "$STAMP" ]; then
+        fail "The installed build wasn't deployed by this script (no .deployed-from). Check it's preserved, then rerun with --force"
+    fi
+    OLD=$(sed -n 's/^commit=//p' "$STAMP")
+    git merge-base --is-ancestor "$OLD" HEAD 2>/dev/null \
+        || fail "The installed build ($OLD) isn't in this checkout's history; it may be newer. Rerun with --force to replace it"
 fi
 
-# Check if main.js exists (might need to build first)
-if [ ! -f "main.js" ]; then
-    if [ -f "package.json" ]; then
-        print_warning "main.js not found. Building plugin..."
-        npm run build
-        if [ ! -f "main.js" ]; then
-            print_error "Build failed - main.js still not found"
-            exit 1
-        fi
-    else
-        print_error "main.js not found and no package.json to build from"
-        exit 1
-    fi
+# 3. Back up what's installed, then copy the three plugin files
+if [ -d "$PLUGIN_DIR" ]; then
+    BACKUP_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/quick-para/backups"
+    mkdir -p "$BACKUP_ROOT"
+    # mktemp gives a fresh folder every time, so a backup is never overwritten
+    BACKUP=$(mktemp -d "$BACKUP_ROOT/$TARGET-$(date +%Y%m%d-%H%M%S)-XXXX")
+    for f in main.js manifest.json styles.css .deployed-from; do
+        [ -f "$PLUGIN_DIR/$f" ] && cp -p "$PLUGIN_DIR/$f" "$BACKUP/"
+    done
+    ok "Backed up the installed build to $BACKUP"
 fi
+mkdir -p "$PLUGIN_DIR"
+cp main.js manifest.json "$PLUGIN_DIR/"
+[ -f styles.css ] && cp styles.css "$PLUGIN_DIR/"
+printf 'commit=%s\nversion=%s\nbuilt=%s\nsha256=%s\n' "$COMMIT" "$VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SHA" > "$STAMP"
 
-# Deploy function
-deploy_to_vault() {
-    local vault_path="$1"
-    local vault_name="$2"
-    local plugin_dir="$vault_path/.obsidian/plugins/$PLUGIN_ID"
-
-    # Verify vault exists
-    if [ ! -d "$vault_path" ]; then
-        print_error "Vault not found: $vault_path"
-        return 1
-    fi
-
-    # Create plugin directory if it doesn't exist
-    mkdir -p "$plugin_dir"
-
-    # Deploy core files
-    rsync -av --quiet \
-        main.js \
-        manifest.json \
-        "$plugin_dir/"
-
-    # Deploy optional files if they exist
-    [ -f "styles.css" ] && rsync -av --quiet styles.css "$plugin_dir/"
-    [ -f "README.md" ] && rsync -av --quiet README.md "$plugin_dir/"
-
-    print_status "Deployed to $vault_name: $plugin_dir"
-}
-
-echo ""
-echo "Deploying plugin: $PLUGIN_ID"
-echo "─────────────────────────────────────────"
-
-# Deploy based on target
-case $TARGET in
-    test)
-        deploy_to_vault "$TEST_VAULT" "Test Vault"
-        ;;
-    prod)
-        deploy_to_vault "$PROD_VAULT" "Production Vault"
-        ;;
-    both)
-        deploy_to_vault "$TEST_VAULT" "Test Vault"
-        deploy_to_vault "$PROD_VAULT" "Production Vault"
-        ;;
-esac
-
-echo ""
-print_status "Deployment complete!"
-echo ""
-echo "Next steps:"
-echo "  1. In Obsidian, go to Settings → Community Plugins"
-echo "  2. Find '$PLUGIN_ID' and toggle it off then on"
-echo "  3. Or restart Obsidian to reload all plugins"
-echo ""
+ok "Deployed $PLUGIN_ID $VERSION (${COMMIT:0:7}) to $PLUGIN_DIR"
+echo "  Reload it: Obsidian → Settings → Community plugins → toggle Quick PARA off and on (or restart Obsidian)."
