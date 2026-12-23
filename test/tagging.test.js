@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { TaggingManager, planParaFrontmatter } = require('../src/index.js');
+const { TaggingManager, planParaFrontmatter, planParaHistory } = require('../src/index.js');
 
 const SETTINGS = {
     paraFolders: {
@@ -116,4 +116,79 @@ test('plan: never mutates the frontmatter it is given', () => {
     const current = { tags: ['bread'], para: 'inbox' };
     planParaFrontmatter(current, RESOURCES_PLAN);
     assert.deepEqual(current, { tags: ['bread'], para: 'inbox' });
+});
+
+test('history: a move to another PARA location appends one {from, to, date} entry, keeping earlier ones', () => {
+    const earlier = [{ from: 'inbox', to: 'areas', date: '2026-01-05' }];
+    assert.deepEqual(
+        planParaHistory(earlier, { from: 'areas', to: 'archive', date: '2026-12-23' }),
+        [{ from: 'inbox', to: 'areas', date: '2026-01-05' }, { from: 'areas', to: 'archive', date: '2026-12-23' }]
+    );
+    assert.deepEqual(earlier, [{ from: 'inbox', to: 'areas', date: '2026-01-05' }]);
+});
+
+test('history: nothing to append for a move within one PARA location, or from or to outside PARA folders', () => {
+    assert.equal(planParaHistory([], { from: 'areas', to: 'areas', date: '2026-12-23' }), null);
+    assert.equal(planParaHistory([], { from: null, to: 'inbox', date: '2026-12-23' }), null);
+    assert.equal(planParaHistory([], { from: 'inbox', to: null, date: '2026-12-23' }), null);
+});
+
+test('history: an entry identical to the last one is not repeated (one move seen twice)', () => {
+    const history = [{ from: 'inbox', to: 'projects', date: '2026-12-23' }];
+    assert.equal(planParaHistory(history, { from: 'inbox', to: 'projects', date: '2026-12-23' }), null);
+    // a real move back and forth on the same day is still recorded
+    assert.equal(planParaHistory(history, { from: 'projects', to: 'inbox', date: '2026-12-23' }).length, 2);
+});
+
+test('history: an existing value that is not a list is left alone rather than overwritten', () => {
+    assert.equal(planParaHistory('inbox -> areas', { from: 'areas', to: 'archive', date: '2026-12-23' }), null);
+});
+
+const isoDay = /^\d{4}-\d{2}-\d{2}$/;
+
+test('a rename from one PARA location to another records one history entry with the move', async () => {
+    const oldPath = '1 - PROJECTS/Website/Launch.md';
+    const path = '4 - ARCHIVE/Website/Launch.md';
+    const vault = fakeVault({ [path]: { tags: ['all', 'website'], para: 'projects', created: '2025-03-04' } });
+
+    await new TaggingManager(vault.app, SETTINGS).updateParaTags(vault.file(path), { oldPath });
+
+    assert.deepEqual(vault.writes, [path]);
+    const [entry, ...rest] = vault.frontmatter(path).para_history;
+    assert.deepEqual(rest, []);
+    assert.equal(entry.from, 'projects');
+    assert.equal(entry.to, 'archive');
+    assert.match(entry.date, isoDay);
+    assert.equal(vault.frontmatter(path).para, 'archive');
+});
+
+test('a create or startup pass that corrects a wrong para records no history (G7: never infer a move)', async () => {
+    const path = '3 - RESOURCES/Clippings/Article.md';
+    const vault = fakeVault({ [path]: { tags: ['all'], para: 'inbox', created: '2025-03-04' } });
+
+    await new TaggingManager(vault.app, SETTINGS).updateParaTags(vault.file(path));
+
+    assert.equal(vault.frontmatter(path).para, 'resources');
+    assert.equal(vault.frontmatter(path).para_history, undefined);
+});
+
+test('a rename whose para was already updated still records the move', async () => {
+    const oldPath = '0 - INBOX/Idea.md';
+    const path = '1 - PROJECTS/Idea.md';
+    const vault = fakeVault({ [path]: { tags: ['all'], para: 'projects', created: '2025-03-04' } });
+
+    await new TaggingManager(vault.app, SETTINGS).updateParaTags(vault.file(path), { oldPath });
+
+    assert.deepEqual(vault.writes, [path]);
+    assert.deepEqual(vault.frontmatter(path).para_history.map(e => [e.from, e.to]), [['inbox', 'projects']]);
+});
+
+test('a rename within one PARA location that changes nothing is not written', async () => {
+    const oldPath = '2 - AREAS/Health/Plan.md';
+    const path = '2 - AREAS/Health/Plan v2.md';
+    const vault = fakeVault({ [path]: { tags: ['all', 'health'], para: 'areas', created: '2025-03-04' } });
+
+    await new TaggingManager(vault.app, SETTINGS).updateParaTags(vault.file(path), { oldPath });
+
+    assert.deepEqual(vault.writes, []);
 });

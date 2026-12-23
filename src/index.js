@@ -378,6 +378,17 @@ class SetupWizardModal extends Modal {
  * Pure: reads `current`, never mutates it. Returns only the keys whose values
  * differ, or null when the note already matches (contract clause G14).
  */
+// G7: para_history records real folder moves only, as {from, to, date}.
+// Returns the new history, or null when nothing should be appended.
+function planParaHistory(history, { from, to, date }) {
+    if (!from || !to || from === to) return null;
+    if (history != null && !Array.isArray(history)) return null; // never clobber a hand-written value
+    const entries = history ?? [];
+    const last = entries[entries.length - 1];
+    if (last && last.from === from && last.to === to && String(last.date) === date) return null;
+    return [...entries, { from, to, date }];
+}
+
 function planParaFrontmatter(current, { propertyName, paraLocation, subfolderTags, archiveDate, createdDate }) {
     const rawTags = Array.isArray(current.tags)
         ? current.tags.map(tag => tag.toString())
@@ -467,7 +478,9 @@ class TaggingManager {
         return { paraLocation, subfolderTags };
     }
 
-    async updateParaTags(file) {
+    // oldPath is passed only for in-Obsidian renames: the one event that is a
+    // real folder move, and so the only one that writes para_history (G7).
+    async updateParaTags(file, { oldPath } = {}) {
         if (!file) return;
 
         const filePath = file.path;
@@ -520,8 +533,12 @@ class TaggingManager {
         // The cache can lag an edit made in the same instant; a skip it causes is
         // left for the reconcile command (G15) rather than re-reading every file.
         // No cache entry yet falls through to a write.
+        const move = oldPath
+            ? { from: this.getTagsFromPath(oldPath).paraLocation, to: paraLocation, date: new Date().toISOString().split('T')[0] }
+            : null;
         const cached = this.app.metadataCache?.getFileCache(file)?.frontmatter;
-        if (cached && !planParaFrontmatter(cached, plan)) {
+        const historyChange = move && cached ? planParaHistory(cached.para_history, move) : move;
+        if (cached && !planParaFrontmatter(cached, plan) && !historyChange) {
             this.profiler?.increment('tagging:skip:unchanged');
             this.profiler?.end(timer, { ...context, reason: 'unchanged' });
             return;
@@ -530,6 +547,8 @@ class TaggingManager {
         try {
             await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
                 Object.assign(frontmatter, planParaFrontmatter(frontmatter, plan));
+                const history = move && planParaHistory(frontmatter.para_history, move);
+                if (history) frontmatter.para_history = history;
             });
 
             // Only log in verbose mode or when profiling
@@ -2506,7 +2525,7 @@ module.exports = class QuickParaPlugin extends Plugin {
                     this.profiler?.increment('events:rename');
                     const handle = this.profiler?.start('events:rename:update');
                     try {
-                        await this.taggingManager.updateParaTags(file);
+                        await this.taggingManager.updateParaTags(file, { oldPath });
                     } finally {
                         this.profiler?.end(handle, { path: file.path });
                     }
@@ -2759,3 +2778,4 @@ module.exports = class QuickParaPlugin extends Plugin {
 // Exposed for tests; Obsidian loads only the default export.
 module.exports.TaggingManager = TaggingManager;
 module.exports.planParaFrontmatter = planParaFrontmatter;
+module.exports.planParaHistory = planParaHistory;
