@@ -95,6 +95,17 @@ test('run-test counts note writes apart from config changes, including renames',
     const porcelain = [' M 0 - INBOX/A.md', '?? .obsidian/workspace.json', 'R  new/B.md', 'old/B.md', ' D gone.md', ''].join('\0');
     assert.deepEqual(classifyStatus(porcelain), {
         notes: [{ code: 'M', file: '0 - INBOX/A.md' }, { code: 'R', file: 'new/B.md' }, { code: 'D', file: 'gone.md' }],
+        created: [],
         other: [{ code: '??', file: '.obsidian/workspace.json' }]
+    });
+});
+
+test('run-test counts a new note apart from writes, and keeps the leading dot of the first entry', () => {
+    const { classifyStatus } = require('../scripts/vault-tools/run-test.js');
+    const porcelain = [' M .obsidian/community-plugins.json', '?? 0 - INBOX/DAILY/2026-12-23.md', ''].join('\0');
+    assert.deepEqual(classifyStatus(porcelain), {
+        notes: [],
+        created: [{ code: '??', file: '0 - INBOX/DAILY/2026-12-23.md' }],
+        other: [{ code: 'M', file: '.obsidian/community-plugins.json' }]
     });
 });

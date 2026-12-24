@@ -34,23 +34,30 @@ function enabledPluginsFor(mode, baseline) {
 
 // Split `git status --porcelain -z` entries into note writes and everything else.
 function classifyStatus(porcelainZ) {
-    const notes = [];
+    const notes = [];   // existing notes changed, deleted or renamed: these fail a run
+    const created = []; // notes that did not exist before (e.g. Obsidian opening today's daily note)
     const other = [];
     const entries = porcelainZ.split('\0').filter(Boolean);
     for (let i = 0; i < entries.length; i++) {
         const code = entries[i].slice(0, 2);
         const file = entries[i].slice(3);
         if (code[0] === 'R' || code[0] === 'C') i++; // rename/copy carries its source as the next entry
-        (file.endsWith('.md') ? notes : other).push({ code: code.trim(), file });
+        const entry = { code: code.trim(), file };
+        if (!file.endsWith('.md')) other.push(entry);
+        else if (code === '??' || code[0] === 'A') created.push(entry);
+        else notes.push(entry);
     }
-    return { notes, other };
+    return { notes, created, other };
 }
 
 module.exports = { enabledPluginsFor, classifyStatus, NEVER_ENABLE };
 
 function arg(name, fallback) {
     const i = process.argv.indexOf(`--${name}`);
-    return i > -1 ? process.argv[i + 1] : fallback;
+    if (i === -1) return fallback;
+    const value = process.argv[i + 1];
+    if (value === undefined || value.startsWith('--')) { console.error(`--${name} needs a value`); process.exit(2); }
+    return value;
 }
 
 async function main() {
@@ -64,13 +71,19 @@ async function main() {
         process.exit(2);
     }
 
+    if (!process.stdin.isTTY && !process.env.RUN_TEST_ALLOW_PIPE) {
+        console.error('Run this in a Terminal window: it waits for you to press Enter between steps.');
+        process.exit(2);
+    }
+
     // Guard: only ever operate on a vault that vault-derive made
     const vaultDir = path.resolve(vault);
     if (!fs.existsSync(path.join(vaultDir, '.vault-derive.json'))) { console.error('Refusing: not a derived vault (no .vault-derive.json)'); process.exit(1); }
     const reason = forbiddenDestReason(vaultDir);
     if (reason) { console.error(`Refusing: ${reason}`); process.exit(1); }
 
-    const git = (...args) => execFileSync('git', ['-C', vaultDir, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 }).trim();
+    const gitRaw = (...args) => execFileSync('git', ['-C', vaultDir, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
+    const git = (...args) => gitRaw(...args).trim();
     const commit = (message) => git('-c', 'user.name=run-test', '-c', 'user.email=run-test@localhost', 'commit', '-q', '--allow-empty', '-m', message);
     // Read answers as a line stream, so typed and piped input both work
     const rl = readline.createInterface({ input: process.stdin });
@@ -121,7 +134,7 @@ async function main() {
     await wait(waitSeconds, 'watching for writes');
 
     // Measure before closing, so the result reflects only what happened while open
-    const { notes, other } = classifyStatus(git('status', '--porcelain', '-z', '--untracked-files=all'));
+    const { notes, created, other } = classifyStatus(gitRaw('status', '--porcelain', '-z', '--untracked-files=all'));
     const written = new Set(notes.map(n => n.file));
     const touchedOnly = git('ls-files', '-z').split('\0').filter(f => f.endsWith('.md') && !written.has(f))
         .filter(f => { try { return fs.statSync(path.join(vaultDir, f)).mtimeMs > measureFrom + 1000; } catch { return false; } });
@@ -138,7 +151,7 @@ async function main() {
     const result = {
         runId, scenario, plugins: mode, build: build ? path.resolve(build) : null, branch: branch || null,
         waitSeconds, vault: vaultDir, at: new Date().toISOString(),
-        noteWrites: notes, touchedOnly, otherChanges: other,
+        noteWrites: notes, notesCreated: created, touchedOnly, otherChanges: other,
         pass: notes.length === 0
     };
     const resultsDir = path.join(os.homedir(), 'test-vaults', 'results');
@@ -146,13 +159,15 @@ async function main() {
     const out = path.join(resultsDir, `${runId}.json`);
     fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
 
-    console.log(`\nNote writes: ${notes.length}`);
+    console.log(`\nExisting notes written: ${notes.length}`);
     for (const n of notes) console.log(`  ${n.code} ${n.file}`);
+    console.log(`New notes created (e.g. today's daily note; not a failure): ${created.length}`);
+    for (const n of created) console.log(`  ${n.file}`);
     console.log(`Notes touched with identical content: ${touchedOnly.length}`);
     console.log(`Other changed files (config, caches): ${other.length}`);
     console.log(`Inspect: git -C "${vaultDir}" show run/${runId}`);
     console.log(`Result saved: ${out}`);
-    console.log(result.pass ? 'RESULT: PASS (no note writes)' : 'RESULT: FAIL (notes were written)');
+    console.log(result.pass ? 'RESULT: PASS (no existing note was written)' : 'RESULT: FAIL (existing notes were written)');
 }
 
 if (require.main === module) main().catch(err => { console.error(err.message); process.exit(1); });

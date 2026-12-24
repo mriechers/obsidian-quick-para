@@ -56,6 +56,10 @@ npm run build   # master's build, which run 1-2 and 5 install
 
 `apply-manifest` refuses to change anything if any note's content differs from what the manifest was planned against.
 
+**Where to run:** in a Terminal window (not a `!` command inside Claude Code, which can't press Enter), from the repo folder: `cd ~/Developer/obsidian-quick-para`. Paste one command at a time; each one waits for you between steps.
+
+**What counts as a failure:** an existing note that was changed, deleted or renamed. A brand-new note, such as the daily note Obsidian creates on startup when the vault's "open on startup" setting is "daily note", is listed separately and doesn't fail the run.
+
 **The runs.** Each one starts from the clean baseline, and the script tells you when to open and close the vault in Obsidian. It never touches the Obsidian app itself. Obsidian Git and Local REST API are never enabled.
 
 | # | Command (after `V=…` above) | What it measures | Expected |
