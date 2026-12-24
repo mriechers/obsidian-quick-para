@@ -43,11 +43,14 @@ npm run dev
 ### Deployment
 
 ```bash
-# Deploy to production vault (requires deploy.sh script)
-./deploy.sh
+./deploy.sh --test           # a test vault
+./deploy.sh --prod           # MarkBrain
+./deploy.sh --prod --force   # replace a build deploy.sh didn't install (back it up first)
 ```
 
-The `deploy.sh` script handles copying build artifacts to configured vault locations.
+`deploy.sh` always builds, and refuses unless the fresh build equals the committed `main.js` on a clean tree. It backs up the installed `main.js`, `manifest.json` and `styles.css` to `~/.local/state/quick-para/backups/`, copies the new ones, and writes `.deployed-from` (commit, version, build time, sha256) into the plugin folder. It refuses to replace a build with no stamp, or one deployed from a commit this checkout doesn't contain, unless `--force`. It never touches `data.json`.
+
+**When deploying to MarkBrain is allowed** (decision sheet A1/A2b, issue #35): `master` carries the crash fix (#48) and hardened `para_history` (B1), and `deploy.sh` is this hardened version. A hand check in a test vault has also passed on the commit being deployed, because the unit tests stop short of Obsidian's own rename event (#53): deploy that commit with `./deploy.sh --test`, open the test vault, move one note from one PARA folder to another in Obsidian, and confirm the note gained exactly one `para_history` entry (`from` the old location, `to` the new one, today's date) and that no other note changed (`git status` in the test vault). Record the result on the PR or issue before running `--prod`. The April 2026 build MarkBrain ran before that is preserved on `legacy/deployed-2026-04-28` and in `~/Developer/obsidian-quick-para-recovery/`.
 
 ## Architecture Overview
 
