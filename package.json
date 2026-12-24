@@ -1,6 +1,6 @@
 {
   "name": "quick-para",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Quick PARA plugin for Obsidian",
   "main": "main.js",
   "private": true,
