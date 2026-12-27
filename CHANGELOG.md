@@ -15,6 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.1] - 2026-12-24
+
+### Fixed
+- A fresh install no longer crashes while loading settings (#30, #48).
+
+### Changed
+- The plugin writes a note's frontmatter only when a value it owns (`para`, its tags, `archived`, `created`) differs from what the note's folder implies. A note that already matches is left untouched, so bulk moves arriving through git or Syncthing cause no extra writes (G14, #49).
+- `para_history` records real moves only: one `{from, to, date}` entry when a note is renamed in Obsidian from one PARA folder to another. Creating a note, a startup pass, or a `para` value that disagrees with the folder never adds an entry (B1, G7, #53).
+- `deploy.sh` builds from a clean commit, backs up the installed build, stamps what it deployed, and refuses to replace a build it didn't install unless `--force` (#35, #54).
+
+### Added
+- Test-vault tools in `scripts/vault-tools/` for checking what the plugin writes during startup and bulk merges (#37, #50, #51, #52).
+
+---
+
 ## [0.5.0] - 2025-11-07
 
 ### Added

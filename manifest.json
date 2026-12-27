@@ -1,7 +1,7 @@
 {
   "id": "quick-para",
   "name": "Quick PARA",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minAppVersion": "1.0.0",
   "description": "Automate the PARA method with folder provisioning, auto-tagging, task cancellation for archived notes, and template management.",
   "author": "Mark Riechers",
