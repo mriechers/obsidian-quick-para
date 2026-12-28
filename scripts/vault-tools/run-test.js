@@ -5,6 +5,12 @@
 //
 //   startup: open the vault, wait, count writes.
 //   merge:   open the vault, merge a bulk-move branch while it's open, wait, count writes.
+//   hand:    open the vault, do something by hand (e.g. move one note), close it, see every change.
+//
+// Derived vaults enable no plugins; --plugins picks what a run switches on:
+//   none | qp (Quick PARA alone) | full (the source vault's set) | control (full minus Quick PARA)
+//   or a comma-separated list of plugin ids, e.g. quick-para,obsidian-tasks-plugin
+// Obsidian Git and Local REST API are never enabled.
 //
 // A write is any note (.md) whose content differs from the committed state, plus any
 // note added or deleted. Notes with a new mtime but identical content are listed apart.
@@ -12,6 +18,7 @@
 // Usage:
 //   node scripts/vault-tools/run-test.js <derived vault> startup --plugins qp|full|control [--build <dir>] [--wait 60]
 //   node scripts/vault-tools/run-test.js <derived vault> merge --branch <moves branch> --plugins qp|full|control [--build <dir>] [--wait 180]
+//   node scripts/vault-tools/run-test.js <derived vault> hand --plugins <mode or ids> [--build <dir>]
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -26,10 +33,17 @@ const PLUGIN_ID = 'quick-para';
 
 function enabledPluginsFor(mode, baseline) {
     const safe = baseline.filter(id => !NEVER_ENABLE.includes(id));
+    if (mode === 'none') return [];
     if (mode === 'qp') return [PLUGIN_ID];
     if (mode === 'full') return safe.includes(PLUGIN_ID) ? safe : [...safe, PLUGIN_ID];
     if (mode === 'control') return safe.filter(id => id !== PLUGIN_ID);
-    throw new Error(`Unknown --plugins mode: ${mode}`);
+    // Otherwise a comma-separated list of plugin ids, e.g. quick-para,obsidian-tasks-plugin
+    const named = mode.split(',').map(id => id.trim()).filter(Boolean);
+    for (const id of named) {
+        if (NEVER_ENABLE.includes(id)) throw new Error(`Refusing to enable ${id} in a test vault`);
+        if (id !== PLUGIN_ID && !baseline.includes(id)) throw new Error(`Unknown plugin ${id}: not in this vault's plugin list`);
+    }
+    return named;
 }
 
 // Split `git status --porcelain -z` entries into note writes and everything else.
@@ -66,8 +80,8 @@ async function main() {
     const build = arg('build');
     const branch = arg('branch');
     const waitSeconds = Number(arg('wait', scenario === 'merge' ? 180 : 60));
-    if (!vault || !['startup', 'merge'].includes(scenario) || !mode || (scenario === 'merge' && !branch)) {
-        console.error('Usage: run-test.js <derived vault> startup|merge --plugins qp|full|control [--build <dir>] [--branch <moves branch>] [--wait <s>]');
+    if (!vault || !['startup', 'merge', 'hand'].includes(scenario) || !mode || (scenario === 'merge' && !branch)) {
+        console.error('Usage: run-test.js <derived vault> startup|merge|hand --plugins none|qp|full|control|<id,id> [--build <dir>] [--branch <moves branch>] [--wait <s>]');
         process.exit(2);
     }
 
@@ -99,18 +113,23 @@ async function main() {
         setTimeout(() => { clearInterval(tick); resolve(); }, s * 1000);
     });
 
+    // Decide the plugins before touching git, so a refused plugin leaves the vault as it was.
+    // The source vault's list is saved by vault-derive; older copies kept it enabled in place.
+    const pluginsFile = path.join(vaultDir, '.obsidian', 'community-plugins.json');
+    const saved = JSON.parse(fs.readFileSync(path.join(vaultDir, '.vault-derive.json'), 'utf8')).sourcePlugins;
+    const enabled = enabledPluginsFor(mode, saved ?? JSON.parse(fs.readFileSync(pluginsFile, 'utf8')));
+
     await ask(`Close the test vault in Obsidian if it is open:\n   ${vaultDir}`);
 
     // Start every run from the clean baseline on a fresh branch
     git('checkout', '-q', '-f', 'main');
     git('clean', '-fdq');
-    const runId = `${scenario}-${mode}-${build ? path.basename(path.resolve(build)) : 'installed'}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    const runId = `${scenario}-${mode.replace(/,/g, '+')}-${build ? path.basename(path.resolve(build)) : 'installed'}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
     git('checkout', '-q', '-b', `run/${runId}`);
 
     // Setup: which plugins are on, and which Quick PARA build is installed
-    const pluginsFile = path.join(vaultDir, '.obsidian', 'community-plugins.json');
-    const baseline = JSON.parse(fs.readFileSync(pluginsFile, 'utf8'));
-    fs.writeFileSync(pluginsFile, JSON.stringify(enabledPluginsFor(mode, baseline), null, 2) + '\n');
+    fs.writeFileSync(pluginsFile, JSON.stringify(enabled, null, 2) + '\n');
+    console.log(`   Plugins on for this run: ${enabled.join(', ') || 'none'}`);
     if (build) {
         const target = path.join(vaultDir, '.obsidian', 'plugins', PLUGIN_ID);
         fs.mkdirSync(target, { recursive: true });
@@ -123,6 +142,8 @@ async function main() {
 
     const openedAt = Date.now();
     await ask(`Open this folder in Obsidian ("Open folder as vault"; choose "Trust" if asked about plugins):\n   ${vaultDir}\n   Wait until it has finished loading.`);
+
+    if (scenario === 'hand') return handCheck({ vaultDir, runId, mode, build, enabled, git, gitRaw, commit, ask, rl });
 
     let measureFrom = openedAt;
     if (scenario === 'merge') {
@@ -168,6 +189,33 @@ async function main() {
     console.log(`Inspect: git -C "${vaultDir}" show run/${runId}`);
     console.log(`Result saved: ${out}`);
     console.log(result.pass ? 'RESULT: PASS (no existing note was written)' : 'RESULT: FAIL (existing notes were written)');
+}
+
+// Hand check: you act in Obsidian, then the script shows every change and resets.
+// No pass/fail here; you compare what changed with what you expected.
+async function handCheck({ vaultDir, runId, mode, build, enabled, git, gitRaw, commit, ask, rl }) {
+    await ask('Do the check in Obsidian now (for example, drag one note into another PARA folder).\n   Wait about 5 seconds, then close the test vault window.');
+    rl.close();
+
+    git('add', '--force', '-A');
+    commit('observed: changes made during the hand check');
+    const changes = git('show', '-M', '--name-status', '--format=', 'HEAD');
+    const noteDiff = gitRaw('show', '-M', '--format=', 'HEAD', '--', '*.md');
+    git('checkout', '-q', '-f', 'main');
+    git('clean', '-fdq');
+
+    const result = { runId, scenario: 'hand', plugins: mode, enabled, build: build ? path.resolve(build) : null,
+        vault: vaultDir, at: new Date().toISOString(), changes: changes.split('\n').filter(Boolean) };
+    const resultsDir = path.join(os.homedir(), 'test-vaults', 'results');
+    fs.mkdirSync(resultsDir, { recursive: true });
+    const out = path.join(resultsDir, `${runId}.json`);
+    fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
+
+    console.log(`\nEvery changed file (R = moved, M = edited, A = new, D = deleted):`);
+    console.log(changes || '  (none)');
+    console.log(`\nChanges inside notes:\n${noteDiff || '  (none)'}`);
+    console.log(`The vault is reset to its baseline. Inspect again: git -C "${vaultDir}" show -M run/${runId}`);
+    console.log(`Result saved: ${out}`);
 }
 
 if (require.main === module) main().catch(err => { console.error(err.message); process.exit(1); });

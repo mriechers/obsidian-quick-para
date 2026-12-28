@@ -10,7 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { isExcluded, exclusionPathspecs, forbiddenDestReason, CREDENTIAL_FILES } = require('./lib.js');
+const { isExcluded, exclusionPathspecs, forbiddenDestReason, pluginBaseline, CREDENTIAL_FILES } = require('./lib.js');
 
 function arg(name) {
     const i = process.argv.indexOf(`--${name}`);
@@ -65,6 +65,11 @@ if (extracted !== kept.length) {
     process.exit(1);
 }
 
+// Start with every plugin off; runs switch on only what they test
+const pluginsFile = path.join(dest, '.obsidian', 'community-plugins.json');
+const { enabled, sourcePlugins } = pluginBaseline(fs.existsSync(pluginsFile) ? fs.readFileSync(pluginsFile, 'utf8') : undefined);
+if (fs.existsSync(path.dirname(pluginsFile))) fs.writeFileSync(pluginsFile, JSON.stringify(enabled, null, 2) + '\n');
+
 const manifest = {
     tool: 'vault-derive',
     source: path.resolve(source),
@@ -72,6 +77,7 @@ const manifest = {
     derivedAt: new Date().toISOString(),
     fileCount: kept.length,
     excluded,
+    sourcePlugins,
     credentialFilesNeverCopied: CREDENTIAL_FILES
 };
 fs.writeFileSync(path.join(dest, '.vault-derive.json'), JSON.stringify(manifest, null, 2) + '\n');
@@ -84,3 +90,4 @@ git(dest, '-c', 'user.name=vault-derive', '-c', 'user.email=vault-derive@localho
 
 console.log(`Derived ${kept.length} files from ${source} @ ${fullCommit.slice(0, 7)} into ${dest}`);
 console.log(`Left out ${excluded.length}: ${excluded.join(', ') || 'none'}`);
+console.log(`Plugins enabled in the copy: none (the source's ${sourcePlugins.length} are saved in .vault-derive.json)`);

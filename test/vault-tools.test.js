@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { isExcluded, forbiddenDestReason, snapshot, diffSnapshots } = require('../scripts/vault-tools/lib.js');
+const { isExcluded, forbiddenDestReason, snapshot, diffSnapshots, pluginBaseline } = require('../scripts/vault-tools/lib.js');
 
 const HOME = os.homedir();
 
@@ -108,4 +108,36 @@ test('run-test counts a new note apart from writes, and keeps the leading dot of
         created: [{ code: '??', file: '0 - INBOX/DAILY/2026-12-23.md' }],
         other: [{ code: 'M', file: '.obsidian/community-plugins.json' }]
     });
+});
+
+test('run-test plugin mode "none" enables nothing', () => {
+    const { enabledPluginsFor } = require('../scripts/vault-tools/run-test.js');
+    assert.deepEqual(enabledPluginsFor('none', ['dataview', 'quick-para']), []);
+});
+
+test('run-test enables a named list of plugins from the vault', () => {
+    const { enabledPluginsFor } = require('../scripts/vault-tools/run-test.js');
+    const source = ['dataview', 'obsidian-tasks-plugin', 'templater-obsidian'];
+    assert.deepEqual(enabledPluginsFor('quick-para,obsidian-tasks-plugin', source), ['quick-para', 'obsidian-tasks-plugin']);
+});
+
+test('run-test refuses to enable Git or Local REST API even when named', () => {
+    const { enabledPluginsFor } = require('../scripts/vault-tools/run-test.js');
+    const source = ['obsidian-git', 'obsidian-local-rest-api', 'dataview'];
+    assert.throws(() => enabledPluginsFor('quick-para,obsidian-git', source), /obsidian-git/);
+    assert.throws(() => enabledPluginsFor('obsidian-local-rest-api', source), /obsidian-local-rest-api/);
+});
+
+test('run-test refuses a named plugin the vault does not have, so a typo is not silently skipped', () => {
+    const { enabledPluginsFor } = require('../scripts/vault-tools/run-test.js');
+    assert.throws(() => enabledPluginsFor('quick-para,datavew', ['dataview']), /datavew/);
+});
+
+test('a derived vault starts with no plugins enabled and keeps the source list for later runs', () => {
+    assert.deepEqual(pluginBaseline('["dataview","quick-para","obsidian-git"]'),
+        { enabled: [], sourcePlugins: ['dataview', 'quick-para', 'obsidian-git'] });
+});
+
+test('a vault with no community plugins list derives to an empty baseline', () => {
+    assert.deepEqual(pluginBaseline(undefined), { enabled: [], sourcePlugins: [] });
 });

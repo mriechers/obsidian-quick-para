@@ -132,4 +132,11 @@ function diffSnapshots(before, after) {
     return result;
 }
 
-module.exports = { CREDENTIAL_FILES, isExcluded, exclusionPathspecs, syncthingFolders, forbiddenDestReason, snapshot, diffSnapshots };
+// A test vault enables no plugins until a run switches some on, so opening it
+// by hand can never start Git, Local REST API or anything else unasked.
+// The source vault's list is kept so full/control runs can still use it.
+function pluginBaseline(communityPluginsText) {
+    return { enabled: [], sourcePlugins: communityPluginsText == null ? [] : JSON.parse(communityPluginsText) };
+}
+
+module.exports = { pluginBaseline, CREDENTIAL_FILES, isExcluded, exclusionPathspecs, syncthingFolders, forbiddenDestReason, snapshot, diffSnapshots };
